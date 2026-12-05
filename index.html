@@ -1,0 +1,732 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sürpriz...</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      min-height: 100vh;
+      background: #000000;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      font-family: 'Georgia', 'Times New Roman', serif;
+      color: #f8e9f0;
+      overflow: hidden;
+      padding: 14px;
+    }
+
+    .container {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      width: 100%;
+      max-width: 640px;
+    }
+
+    canvas {
+      width: 100%;
+      max-height: 82vh;
+      aspect-ratio: 380 / 460;
+      display: block;
+      image-rendering: pixelated;
+      image-rendering: crisp-edges;
+    }
+
+    .message {
+      margin-top: 6px;
+      text-align: center;
+      font-size: clamp(1.3rem, 3.8vw, 1.85rem);
+      font-weight: bold;
+      letter-spacing: 4px;
+      color: #ffe6f0;
+      opacity: 0;
+      transform: translateY(10px) scale(0.95);
+      transition: opacity 1.8s ease, transform 1.8s ease;
+      text-shadow: 0 0 18px rgba(255, 130, 180, 0.55);
+    }
+
+    .message.visible {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+
+    .replay-btn {
+      margin-top: 12px;
+      padding: 7px 18px;
+      background: rgba(255, 255, 255, 0.07);
+      border: 1px solid rgba(255, 220, 235, 0.28);
+      color: #f5d8e5;
+      border-radius: 999px;
+      font-family: inherit;
+      font-size: 0.82rem;
+      cursor: pointer;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 1s ease, background 0.25s ease, transform 0.2s ease;
+    }
+
+    .replay-btn.visible {
+      opacity: 1;
+      pointer-events: auto;
+    }
+
+    .replay-btn:hover {
+      background: rgba(255, 130, 180, 0.22);
+      transform: scale(1.04);
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <canvas id="canvas"></canvas>
+    <div id="message" class="message">SÜRPRİZZZ</div>
+    <button id="replayBtn" class="replay-btn">Tekrar İzle</button>
+  </div>
+
+  <script>
+    const canvas = document.getElementById('canvas');
+    const ctx = canvas.getContext('2d');
+    const messageEl = document.getElementById('message');
+    const replayBtn = document.getElementById('replayBtn');
+
+    const VW = 380;
+    const VH = 460;
+    canvas.width = VW;
+    canvas.height = VH;
+
+    const imgData = ctx.createImageData(VW, VH);
+    const data = imgData.data;
+
+    const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+    const lerp = (a, b, t) => a + (b - a) * t;
+    const easeOutCubic = (t) => 1 - Math.pow(1 - t, 3);
+    const easeInOutQuad = (t) => (t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2);
+
+    function lerpColor(c1, c2, t) {
+      return [
+        c1[0] + (c2[0] - c1[0]) * t,
+        c1[1] + (c2[1] - c1[1]) * t,
+        c1[2] + (c2[2] - c1[2]) * t
+      ];
+    }
+
+    function hash2(x, y) {
+      let n = (x * 374761393 + y * 668265263) ^ 0x5bf03635;
+      n = (n ^ (n >> 13)) * 1274126177;
+      return ((n ^ (n >> 16)) >>> 0) / 4294967295;
+    }
+
+    function setPixel(x, y, r, g, b) {
+      if (x < 0 || x >= VW || y < 0 || y >= VH) return;
+      const idx = (y * VW + x) << 2;
+      data[idx] = clamp(r | 0, 0, 255);
+      data[idx + 1] = clamp(g | 0, 0, 255);
+      data[idx + 2] = clamp(b | 0, 0, 255);
+      data[idx + 3] = 255;
+    }
+
+    function fillPolygon(pts, pixelShader, yLimitTop = 0) {
+      if (pts.length < 3) return;
+      let ymin = VH;
+      let ymax = -1;
+      for (let i = 0; i < pts.length; i++) {
+        const y = pts[i].y;
+        if (y < ymin) ymin = y;
+        if (y > ymax) ymax = y;
+      }
+
+      ymin = Math.max(Math.ceil(yLimitTop), Math.floor(ymin));
+      ymax = Math.min(VH - 1, Math.ceil(ymax));
+      if (ymin > ymax) return;
+
+      const xs = [];
+      const n = pts.length;
+
+      for (let y = ymin; y <= ymax; y++) {
+        xs.length = 0;
+        const sy = y + 0.5;
+        for (let i = 0; i < n; i++) {
+          const p1 = pts[i];
+          const p2 = pts[(i + 1) % n];
+          if ((p1.y <= sy && p2.y > sy) || (p2.y <= sy && p1.y > sy)) {
+            const x = p1.x + ((sy - p1.y) * (p2.x - p1.x)) / (p2.y - p1.y);
+            xs.push(x);
+          }
+        }
+        if (xs.length < 2) continue;
+        xs.sort((a, b) => a - b);
+
+        for (let k = 0; k < xs.length - 1; k += 2) {
+          const xStart = Math.max(0, Math.ceil(xs[k]));
+          const xEnd = Math.min(VW - 1, Math.floor(xs[k + 1]));
+          for (let x = xStart; x <= xEnd; x++) {
+            pixelShader(x, y);
+          }
+        }
+      }
+    }
+
+    function drawHatchedLine(p0, p1, halfW, colorFn) {
+      const dx = p1.x - p0.x;
+      const dy = p1.y - p0.y;
+      const len = Math.hypot(dx, dy) || 1;
+      const nx = (-dy / len) * halfW;
+      const ny = (dx / len) * halfW;
+      const pts = [
+        { x: p0.x + nx, y: p0.y + ny },
+        { x: p1.x + nx, y: p1.y + ny },
+        { x: p1.x - nx, y: p1.y - ny },
+        { x: p0.x - nx, y: p0.y - ny }
+      ];
+      fillPolygon(pts, (x, y) => {
+        const c = colorFn(x, y);
+        if (c) setPixel(x, y, c[0], c[1], c[2]);
+      });
+    }
+
+    function weaveFactor(x, y) {
+      const d1 = (x + y) % 4;
+      const d2 = (x - y + 400) % 4;
+      if (d1 === 0 && d2 === 0) return 0.58;
+      if ((x + y) % 2 === 0) return 1.12;
+      if (x % 3 === 0 || y % 3 === 0) return 0.84;
+      return 1.0;
+    }
+
+    const stars = [];
+    for (let i = 0; i < 130; i++) {
+      stars.push({
+        x: Math.floor(hash2(i, 11) * VW),
+        y: Math.floor(hash2(i, 29) * (VH - 20)),
+        phase: hash2(i, 47) * Math.PI * 2,
+        speed: 1.0 + hash2(i, 73) * 2.2,
+        bright: 110 + hash2(i, 91) * 145
+      });
+    }
+
+    const waistX = 190;
+    const waistY = 360;
+
+    // Pembe & Beyaz Lilyum Renk Paletleri
+    const PALETTE = {
+      pureWhite: {
+        throat: [152, 186, 128],
+        mid: [238, 236, 242],
+        tip: [255, 255, 255],
+        vein: [198, 206, 192],
+        speckle: [200, 155, 145]
+      },
+      blushPink: {
+        throat: [160, 75, 110],
+        mid: [248, 188, 214],
+        tip: [255, 242, 248],
+        vein: [208, 125, 162],
+        speckle: [155, 45, 92]
+      },
+      stargazer: {
+        throat: [122, 22, 74],
+        mid: [232, 98, 158],
+        tip: [255, 244, 250],
+        vein: [175, 42, 102],
+        speckle: [110, 16, 62]
+      },
+      deepRose: {
+        throat: [95, 15, 58],
+        mid: [215, 62, 132],
+        tip: [255, 195, 224],
+        vein: [148, 28, 84],
+        speckle: [82, 10, 48]
+      },
+      pearlPink: {
+        throat: [172, 118, 136],
+        mid: [250, 222, 234],
+        tip: [255, 252, 254],
+        vein: [216, 162, 184],
+        speckle: [175, 90, 125]
+      }
+    };
+
+    const flowers = [
+      { cx: 138, cy: 122, scale: 0.92, rot: -0.25, squash: 0.84, delay: 0.34, colors: PALETTE.blushPink },
+      { cx: 230, cy: 118, scale: 0.94, rot: 0.28,  squash: 0.82, delay: 0.36, colors: PALETTE.pureWhite },
+      { cx: 184, cy: 90,  scale: 0.98, rot: 0.04,  squash: 0.85, delay: 0.38, colors: PALETTE.stargazer },
+
+      { cx: 112, cy: 196, scale: 0.90, rot: -0.45, squash: 0.78, delay: 0.40, colors: PALETTE.pureWhite },
+      { cx: 266, cy: 192, scale: 0.92, rot: 0.44,  squash: 0.78, delay: 0.42, colors: PALETTE.blushPink },
+
+      { cx: 132, cy: 268, scale: 0.88, rot: -0.35, squash: 0.76, delay: 0.44, colors: PALETTE.pearlPink },
+      { cx: 244, cy: 264, scale: 0.88, rot: 0.36,  squash: 0.76, delay: 0.45, colors: PALETTE.stargazer },
+
+      { cx: 156, cy: 194, scale: 1.08, rot: -0.14, squash: 0.86, delay: 0.47, colors: PALETTE.deepRose },
+      { cx: 224, cy: 188, scale: 1.06, rot: 0.16,  squash: 0.86, delay: 0.49, colors: PALETTE.pearlPink },
+      { cx: 188, cy: 248, scale: 0.98, rot: 0.02,  squash: 0.82, delay: 0.51, colors: PALETTE.pureWhite }
+    ];
+
+    const leaves = [
+      { bx: 182, by: 365, tx: 76,  ty: 245, w: 11, curve: -20, delay: 0.08 },
+      { bx: 198, by: 365, tx: 304, ty: 248, w: 11, curve: 20,  delay: 0.09 },
+      { bx: 184, by: 345, tx: 72,  ty: 175, w: 10, curve: -18, delay: 0.12 },
+      { bx: 196, by: 345, tx: 308, ty: 172, w: 10, curve: 18,  delay: 0.13 },
+      { bx: 185, by: 330, tx: 95,  ty: 118, w: 9,  curve: -14, delay: 0.16 },
+      { bx: 195, by: 330, tx: 285, ty: 115, w: 9,  curve: 14,  delay: 0.17 },
+      { bx: 188, by: 320, tx: 145, ty: 65,  w: 8,  curve: -10, delay: 0.20 },
+      { bx: 192, by: 320, tx: 235, ty: 68,  w: 8,  curve: 10,  delay: 0.21 },
+      { bx: 180, by: 375, tx: 104, ty: 312, w: 10, curve: -15, delay: 0.06 },
+      { bx: 200, by: 375, tx: 276, ty: 310, w: 10, curve: 15,  delay: 0.07 },
+      { bx: 187, by: 310, tx: 162, ty: 145, w: 9,  curve: -8,  delay: 0.22 },
+      { bx: 193, by: 310, tx: 218, ty: 145, w: 9,  curve: 8,   delay: 0.23 },
+      { bx: 188, by: 355, tx: 150, ty: 285, w: 10, curve: -10, delay: 0.14 },
+      { bx: 192, by: 355, tx: 230, ty: 285, w: 10, curve: 10,  delay: 0.15 },
+      { bx: 190, by: 340, tx: 188, ty: 140, w: 8,  curve: 4,   delay: 0.24 }
+    ];
+
+    // --- Buket Arka Ambalaj Kağıdı ---
+    function renderBackPaper(growT) {
+      if (growT <= 0) return;
+      const g = easeOutCubic(growT);
+      const yLimit = lerp(438, 198, g);
+
+      const backPts = [
+        { x: 190, y: 438 },
+        { x: 142, y: 382 },
+        { x: 96,  y: 282 },
+        { x: 84,  y: 222 },
+        { x: 130, y: 204 },
+        { x: 190, y: 198 },
+        { x: 250, y: 204 },
+        { x: 296, y: 222 },
+        { x: 284, y: 282 },
+        { x: 238, y: 382 }
+      ];
+
+      fillPolygon(backPts, (x, y) => {
+        const t = clamp((438 - y) / (438 - 198), 0, 1);
+        const side = Math.abs(x - 190) / 106;
+        const w = weaveFactor(x, y);
+
+        // Yumuşak pudra-krem kağıt tonu (çiçekleri öne çıkarmak için dengeli parlaklık)
+        const base = lerpColor([118, 92, 102], [178, 152, 162], t);
+        const fold = Math.abs(x - 152) < 1.2 || Math.abs(x - 228) < 1.2 ? 0.78 : 1.0;
+        const rim = t > 0.94 ? 1.18 : 1.0;
+        const shade = (1 - side * 0.18) * w * fold * rim;
+        setPixel(x, y, base[0] * shade, base[1] * shade, base[2] * shade);
+      }, yLimit);
+    }
+
+    // --- Buket Ön Ambalaj Katları ---
+    function renderFrontPaper(growT) {
+      if (growT <= 0) return;
+      const g = easeOutCubic(growT);
+      const yLimit = lerp(440, 298, g);
+
+      // Sol ön kat
+      const leftFlap = [
+        { x: 190, y: 440 },
+        { x: 152, y: 394 },
+        { x: 112, y: 318 },
+        { x: 108, y: 298 },
+        { x: 154, y: 316 },
+        { x: 198, y: 362 },
+        { x: 194, y: 405 }
+      ];
+
+      fillPolygon(leftFlap, (x, y) => {
+        const t = clamp((440 - y) / (440 - 298), 0, 1);
+        const w = weaveFactor(x, y);
+        const base = lerpColor([142, 114, 124], [228, 202, 212], t);
+        // Üst kenar beyazımsı kat çizgisi
+        const edgeDist = Math.abs((y - 298) - (x - 108) * 0.71);
+        const edgeBoost = edgeDist < 1.8 && x > 108 && x < 198 ? 1.16 : 1.0;
+        const shade = w * edgeBoost;
+        setPixel(x, y, base[0] * shade, base[1] * shade, base[2] * shade);
+      }, yLimit);
+
+      // Sağ ön kat (hafif daha aydınlık)
+      const rightFlap = [
+        { x: 190, y: 440 },
+        { x: 186, y: 398 },
+        { x: 182, y: 362 },
+        { x: 226, y: 316 },
+        { x: 272, y: 298 },
+        { x: 268, y: 318 },
+        { x: 228, y: 394 }
+      ];
+
+      fillPolygon(rightFlap, (x, y) => {
+        const t = clamp((440 - y) / (440 - 298), 0, 1);
+        const w = weaveFactor(x, y);
+        const base = lerpColor([154, 124, 134], [242, 218, 226], t);
+        const edgeDist = Math.abs((y - 362) + (x - 182) * 0.71);
+        const edgeBoost = edgeDist < 1.8 && x > 182 && x < 272 ? 1.15 : 1.0;
+        const shade = w * edgeBoost;
+        setPixel(x, y, base[0] * shade, base[1] * shade, base[2] * shade);
+      }, yLimit);
+    }
+
+    // --- Pembe Saten Kurdele & Fiyonk ---
+    function renderRibbon(bowT) {
+      if (bowT <= 0) return;
+      const g = easeOutCubic(bowT);
+
+      // Bel bandı
+      const bandHalfW = 19 * g;
+      const bandPts = [
+        { x: waistX - bandHalfW, y: waistY - 4 },
+        { x: waistX + bandHalfW, y: waistY - 4 },
+        { x: waistX + bandHalfW - 2, y: waistY + 5 },
+        { x: waistX - bandHalfW + 2, y: waistY + 5 }
+      ];
+      fillPolygon(bandPts, (x, y) => {
+        const w = weaveFactor(x, y);
+        const hi = Math.abs(y - waistY) < 1.5 ? 1.15 : 0.9;
+        setPixel(x, y, 222 * w * hi, 62 * w * hi, 132 * w * hi);
+      });
+
+      if (bowT < 0.25) return;
+      const loopT = clamp((bowT - 0.25) / 0.75, 0, 1);
+      const lg = easeOutCubic(loopT);
+
+      // Sarkan kuyruklar
+      const tailLen = 50 * lg;
+      drawHatchedLine(
+        { x: waistX - 3, y: waistY + 3 },
+        { x: waistX - 20 * lg, y: waistY + 3 + tailLen },
+        2.6,
+        (x, y) => {
+          const w = weaveFactor(x, y);
+          return [215 * w, 58 * w, 126 * w];
+        }
+      );
+      drawHatchedLine(
+        { x: waistX + 3, y: waistY + 3 },
+        { x: waistX + 20 * lg, y: waistY + 3 + tailLen },
+        2.6,
+        (x, y) => {
+          const w = weaveFactor(x, y);
+          return [215 * w, 58 * w, 126 * w];
+        }
+      );
+
+      // Sol ve sağ fiyonk halkaları
+      const lw = 30 * lg;
+      const leftLoop = [
+        { x: waistX - 2, y: waistY },
+        { x: waistX - lw * 0.65, y: waistY - 12 * lg },
+        { x: waistX - lw, y: waistY - 4 * lg },
+        { x: waistX - lw, y: waistY + 7 * lg },
+        { x: waistX - lw * 0.6, y: waistY + 12 * lg }
+      ];
+      fillPolygon(leftLoop, (x, y) => {
+        const w = weaveFactor(x, y);
+        const d = Math.abs(y - waistY) / 12;
+        const shade = (1.15 - d * 0.35) * w;
+        setPixel(x, y, 236 * shade, 75 * shade, 145 * shade);
+      });
+
+      const rightLoop = [
+        { x: waistX + 2, y: waistY },
+        { x: waistX + lw * 0.65, y: waistY - 12 * lg },
+        { x: waistX + lw, y: waistY - 4 * lg },
+        { x: waistX + lw, y: waistY + 7 * lg },
+        { x: waistX + lw * 0.6, y: waistY + 12 * lg }
+      ];
+      fillPolygon(rightLoop, (x, y) => {
+        const w = weaveFactor(x, y);
+        const d = Math.abs(y - waistY) / 12;
+        const shade = (1.15 - d * 0.35) * w;
+        setPixel(x, y, 236 * shade, 75 * shade, 145 * shade);
+      });
+
+      // Merkez düğüm
+      const knot = [
+        { x: waistX - 5, y: waistY - 5 },
+        { x: waistX + 5, y: waistY - 5 },
+        { x: waistX + 5, y: waistY + 5 },
+        { x: waistX - 5, y: waistY + 5 }
+      ];
+      fillPolygon(knot, (x, y) => {
+        const w = weaveFactor(x, y);
+        setPixel(x, y, 248 * w, 115 * w, 175 * w);
+      });
+    }
+
+    function renderStem(flower, growT) {
+      if (growT <= 0) return;
+      const idx = flowers.indexOf(flower);
+      const bx = 190 + (idx - 4.5) * 2.0;
+      const by = 428;
+      const mx = waistX + (idx - 4.5) * 1.2;
+      const my = waistY;
+      const tx = flower.cx;
+      const ty = flower.cy + 12;
+
+      const steps = 14;
+      const maxStep = Math.max(1, Math.floor(steps * growT));
+      let prev = { x: bx, y: by };
+
+      for (let i = 1; i <= maxStep; i++) {
+        const s = i / steps;
+        const u = 1 - s;
+        const curr = {
+          x: u * u * bx + 2 * u * s * mx + s * s * tx,
+          y: u * u * by + 2 * u * s * my + s * s * ty
+        };
+        const halfW = lerp(2.0, 1.3, s);
+        drawHatchedLine(prev, curr, halfW, (x, y) => {
+          const w = weaveFactor(x, y);
+          const shade = (x < curr.x ? 0.85 : 1.1) * w;
+          return [68 * shade, 128 * shade, 55 * shade];
+        });
+        prev = curr;
+      }
+    }
+
+    function renderLeaf(lf, growT) {
+      if (growT <= 0) return;
+      const g = easeOutCubic(growT);
+      const tipX = lerp(lf.bx, lf.tx, g);
+      const tipY = lerp(lf.by, lf.ty, g);
+      const dx = tipX - lf.bx;
+      const dy = tipY - lf.by;
+      const len = Math.hypot(dx, dy) || 1;
+      const nx = -dy / len;
+      const ny = dx / len;
+
+      const pts = [];
+      const segs = 10;
+      const wScale = lf.w * (0.4 + 0.6 * g);
+
+      for (let i = 0; i <= segs; i++) {
+        const t = i / segs;
+        const profile = Math.sin(Math.PI * Math.pow(t, 0.72));
+        const cx = lerp(lf.bx, tipX, t) + nx * lf.curve * Math.sin(Math.PI * t) * g;
+        const cy = lerp(lf.by, tipY, t) + ny * lf.curve * Math.sin(Math.PI * t) * g;
+        pts.push({ x: cx + nx * wScale * profile, y: cy + ny * wScale * profile });
+      }
+      for (let i = segs; i >= 0; i--) {
+        const t = i / segs;
+        const profile = Math.sin(Math.PI * Math.pow(t, 0.72));
+        const cx = lerp(lf.bx, tipX, t) + nx * lf.curve * Math.sin(Math.PI * t) * g;
+        const cy = lerp(lf.by, tipY, t) + ny * lf.curve * Math.sin(Math.PI * t) * g;
+        pts.push({ x: cx - nx * wScale * profile, y: cy - ny * wScale * profile });
+      }
+
+      fillPolygon(pts, (x, y) => {
+        const rx = x - lf.bx;
+        const ry = y - lf.by;
+        const t = clamp((rx * dx + ry * dy) / (len * len), 0, 1);
+        const perp = Math.abs(rx * dy - ry * dx) / len;
+        const w = weaveFactor(x, y);
+
+        const isVein = perp < 0.9 && t < 0.88;
+        const r = lerp(42, 128, t) * w * (isVein ? 1.2 : 1);
+        const gr = lerp(85, 178, t) * w * (isVein ? 1.15 : 1);
+        const b = lerp(35, 82, t) * w;
+        setPixel(x, y, r, gr, b);
+      });
+    }
+
+    function renderFlower(f, budT, bloomT, stamenT) {
+      if (budT <= 0) return;
+
+      const petalLenBase = 48 * f.scale;
+      const petalWBase = 15 * f.scale;
+      const budAngle = -Math.PI / 2 + (f.cx - VW / 2) * 0.0025;
+      const openEase = easeInOutQuad(bloomT);
+
+      const order = [0, 2, 4, 1, 3, 5];
+
+      order.forEach((pIdx) => {
+        const openAngle = (pIdx * Math.PI) / 3 + 0.15 + f.rot;
+        const isInner = pIdx % 2 === 1;
+        const targetLen = petalLenBase * (isInner ? 0.96 : 1.0);
+        const targetW = petalWBase * (isInner ? 1.04 : 0.94);
+
+        const curLen = lerp(targetLen * 0.38 * budT, targetLen, openEase);
+        const curW = lerp(targetW * 0.36 * budT, targetW, openEase);
+
+        const openDx = Math.cos(openAngle) * curLen;
+        const openDy = Math.sin(openAngle) * curLen * f.squash;
+
+        const budDx = Math.cos(budAngle + (pIdx - 2.5) * 0.08) * curLen;
+        const budDy = Math.sin(budAngle + (pIdx - 2.5) * 0.08) * curLen;
+
+        const tipX = f.cx + lerp(budDx, openDx, openEase);
+        const tipY = f.cy + lerp(budDy, openDy, openEase);
+
+        const dx = tipX - f.cx;
+        const dy = tipY - f.cy;
+        const len = Math.hypot(dx, dy) || 1;
+        const lenSq = len * len;
+        const nx = -dy / len;
+        const ny = dx / len;
+
+        const pts = [];
+        const segs = 9;
+        for (let i = 0; i <= segs; i++) {
+          const t = i / segs;
+          const profile = Math.sin(Math.PI * Math.pow(t, 0.72));
+          const px = lerp(f.cx, tipX, t) + nx * curW * profile;
+          const py = lerp(f.cy, tipY, t) + ny * curW * profile;
+          pts.push({ x: px, y: py });
+        }
+        for (let i = segs; i >= 0; i--) {
+          const t = i / segs;
+          const profile = Math.sin(Math.PI * Math.pow(t, 0.72));
+          const px = lerp(f.cx, tipX, t) - nx * curW * profile;
+          const py = lerp(f.cy, tipY, t) - ny * curW * profile;
+          pts.push({ x: px, y: py });
+        }
+
+        const darkFactor = lerp(0.58, 1.0, openEase);
+
+        fillPolygon(pts, (x, y) => {
+          const rx = x - f.cx;
+          const ry = y - f.cy;
+          const t = clamp((rx * dx + ry * dy) / lenSq, 0, 1);
+          const perp = Math.abs(rx * dy - ry * dx) / len;
+          const maxW = curW * Math.sin(Math.PI * Math.pow(t, 0.72)) + 0.01;
+          const u = clamp(perp / maxW, 0, 1);
+
+          if (u > 0.88 && (x + y) % 2 === 0) return;
+
+          let rgb;
+          if (t < 0.28) {
+            rgb = lerpColor(f.colors.throat, f.colors.mid, t / 0.28);
+          } else {
+            rgb = lerpColor(f.colors.mid, f.colors.tip, (t - 0.28) / 0.72);
+          }
+
+          if (perp < 0.85 && t > 0.08 && t < 0.86) {
+            rgb = lerpColor(rgb, f.colors.vein, 0.52);
+          }
+
+          if (openEase > 0.35 && t > 0.16 && t < 0.56 && u < 0.58) {
+            if (hash2(x * 3, y * 5) > 0.91) {
+              rgb = lerpColor(rgb, f.colors.speckle, 0.78);
+            }
+          }
+
+          const w = weaveFactor(x, y) * darkFactor;
+          setPixel(x, y, rgb[0] * w, rgb[1] * w, rgb[2] * w);
+        });
+      });
+
+      if (stamenT > 0.05) {
+        const sEase = easeOutCubic(stamenT);
+        for (let i = 0; i < 6; i++) {
+          const a = (i * Math.PI) / 3 + 0.4 + f.rot;
+          const sLen = 22 * f.scale * sEase;
+          const endX = f.cx + Math.cos(a) * sLen;
+          const endY = f.cy + Math.sin(a) * sLen * f.squash - 3 * f.scale;
+
+          drawHatchedLine({ x: f.cx, y: f.cy }, { x: endX, y: endY }, 0.6, (x, y) => {
+            const w = weaveFactor(x, y);
+            return [235 * w, 240 * w, 200 * w];
+          });
+
+          if (stamenT > 0.4) {
+            const ax = Math.round(endX);
+            const ay = Math.round(endY);
+            for (let oy = -1; oy <= 1; oy++) {
+              for (let ox = -2; ox <= 2; ox++) {
+                if (ox * ox / 4 + oy * oy <= 1.2) {
+                  setPixel(ax + ox, ay + oy, 225, 150, 40);
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    const TOTAL_DURATION = 19000;
+    let startTime = null;
+    let finished = false;
+    let animId = null;
+
+    function renderFrame(now) {
+      if (!startTime) startTime = now;
+      const elapsed = now - startTime;
+      const p = clamp(elapsed / TOTAL_DURATION, 0, 1);
+
+      data.fill(0);
+      for (let i = 3; i < data.length; i += 4) data[i] = 255;
+
+      // 1) Yıldızlar
+      const sec = now / 1000;
+      for (let i = 0; i < stars.length; i++) {
+        const st = stars[i];
+        const b = st.bright * (0.45 + 0.55 * Math.sin(sec * st.speed + st.phase));
+        setPixel(st.x, st.y, b, b, b);
+      }
+
+      // 2) Arka ambalaj kağıdı (0.00 -> 0.22)
+      const backPaperT = clamp(p / 0.22, 0, 1);
+      renderBackPaper(backPaperT);
+
+      // 3) Saplar (0.04 -> 0.36)
+      flowers.forEach((f, idx) => {
+        const stemStart = 0.04 + idx * 0.012;
+        const stemT = clamp((p - stemStart) / 0.24, 0, 1);
+        renderStem(f, stemT);
+      });
+
+      // 4) Yapraklar (0.06 -> 0.42)
+      leaves.forEach((lf) => {
+        const leafT = clamp((p - lf.delay) / 0.20, 0, 1);
+        renderLeaf(lf, leafT);
+      });
+
+      // 5) Tomurcuklar & Çiçeklerin Açması (0.20 -> 0.88)
+      flowers.forEach((f) => {
+        const budStart = f.delay - 0.14;
+        const budT = clamp((p - budStart) / 0.16, 0, 1);
+        const bloomT = clamp((p - f.delay) / 0.35, 0, 1);
+        const stamenT = clamp((p - (f.delay + 0.26)) / 0.16, 0, 1);
+        renderFlower(f, budT, bloomT, stamenT);
+      });
+
+      // 6) Ön ambalaj katları (0.72 -> 0.88)
+      const frontPaperT = clamp((p - 0.72) / 0.16, 0, 1);
+      renderFrontPaper(frontPaperT);
+
+      // 7) Pembe kurdele & fiyonk (0.85 -> 0.97)
+      const ribbonT = clamp((p - 0.85) / 0.12, 0, 1);
+      renderRibbon(ribbonT);
+
+      ctx.putImageData(imgData, 0, 0);
+
+      if (p >= 0.97 && !finished) {
+        finished = true;
+        messageEl.classList.add('visible');
+        replayBtn.classList.add('visible');
+      }
+
+      animId = requestAnimationFrame(renderFrame);
+    }
+
+    function start() {
+      if (animId) cancelAnimationFrame(animId);
+      startTime = null;
+      finished = false;
+      messageEl.classList.remove('visible');
+      replayBtn.classList.remove('visible');
+      animId = requestAnimationFrame(renderFrame);
+    }
+
+    replayBtn.addEventListener('click', start);
+    start();
+  </script>
+</body>
+</html>
